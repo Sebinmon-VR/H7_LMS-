@@ -188,7 +188,7 @@ def set_my_cover(payload: CoverCreate, current_user: UserOut = Depends(require_t
 def clear_my_cover(entry_id: int, on_date: date, current_user: UserOut = Depends(require_teacher)):
     """[Teacher Only] Take back a substitute you set for one of your own periods on one date."""
     _own_period_entry(entry_id, current_user)
-    substitution_service.remove(entry_id, on_date)
+    substitution_service.remove(entry_id, on_date, actor=current_user, reason="taken back by the period's teacher")
 
 
 @router.get("/timetable/upcoming", response_model=List[ScheduledPeriod])

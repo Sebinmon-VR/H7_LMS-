@@ -83,6 +83,7 @@ INDEXED_FIELDS: dict[str, list[str]] = {
     "payment_intents": ["invoice_id"],
     "extra_class_requests": ["requested_by"],
     "leave_requests": ["teacher_id"],
+    "cover_changes": ["on_date", "timetable_entry_id"],
     "homework_assignments": ["teacher_id"],
     "syllabus_chapters": ["class_id"],
     "question_bank": ["scope", "class_id", "chapter_id"],

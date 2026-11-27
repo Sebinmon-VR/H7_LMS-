@@ -1228,6 +1228,9 @@ firestore_leave_requests = _service("leave_requests")
 # can have at most one cover on a given day. Reading it here keeps the timetable resolver free
 # of any import back into the services that write it.
 firestore_period_substitutions = _service("period_substitutions")
+# The history of covers: each one set, handed to another teacher, or removed, with who did it
+# and when. A removed cover leaves `period_substitutions`, so only this says who took it away.
+firestore_cover_changes = _service("cover_changes")
 # Support tickets, with their message threads held inline.
 firestore_support_tickets = _service("support_tickets")
 # Content for the in-app User Guide that admins edit, such as its video links.

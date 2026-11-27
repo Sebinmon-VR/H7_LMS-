@@ -357,7 +357,7 @@ def withdraw_leave(request_id: int, staff: UserOut = Depends(require_teacher)):
     withdrawn = leave_service.withdraw(request, staff)
     if was_approved:
         # The covers were for days the teacher is no longer away; give the periods back.
-        substitution_service.drop_for_leave(request_id)
+        substitution_service.drop_for_leave(request_id, actor=staff)
     return LeaveRequestOut(**leave_service.present(withdrawn))
 
 
@@ -398,9 +398,9 @@ def assign_cover(payload: CoverCreate, admin: UserOut = Depends(require_admin)):
 
 
 @cover_router.delete("/{entry_id}/{on_date}", status_code=status.HTTP_204_NO_CONTENT)
-def clear_cover(entry_id: int, on_date: date, _: UserOut = Depends(require_admin)):
+def clear_cover(entry_id: int, on_date: date, admin: UserOut = Depends(require_admin)):
     """[Admin Only] Put the timetabled teacher back on one period for one date."""
-    substitution_service.remove(entry_id, on_date)
+    substitution_service.remove(entry_id, on_date, actor=admin, reason="removed by the office")
 
 
 @leave_router.get("/balance/{teacher_id}", response_model=LeaveBalanceOut)

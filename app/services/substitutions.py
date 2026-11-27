@@ -13,13 +13,14 @@ it is approved, and is taken back if that leave is withdrawn.
 """
 
 import logging
-from datetime import date
+from datetime import date, datetime
 
 from fastapi import HTTPException
 
 from app.core.enums import TEACHING_ROLE_VALUES
 from app.core.firebase import (
-    firestore_period_substitutions, firestore_timetable, firestore_users, require_document,
+    firestore_cover_changes, firestore_period_substitutions, firestore_timetable, firestore_users,
+    require_document,
 )
 from app.services import timetable as timetable_service
 
@@ -94,16 +95,63 @@ def create(
         "leave_request_id": leave_request_id,
         "created_by": int(actor.id) if actor is not None and getattr(actor, "id", None) is not None else None,
     }
-    firestore_period_substitutions.add_document(cover_key(entry_id, on_date), record)
+    key = cover_key(entry_id, on_date)
+    before = firestore_period_substitutions.get_document(key)
+    firestore_period_substitutions.add_document(key, record)
     logger.info("Cover for period %s on %s given to %s.", entry_id, on_date, substitute_teacher_id)
+    previous = (before or {}).get("substitute_teacher_id")
+    replaced = previous is not None and int(previous) != int(substitute_teacher_id)
+    _record_change(
+        "REPLACED" if replaced else "SET", entry_id, on_date, substitute_teacher_id, actor,
+        previous_substitute_id=previous if replaced else None,
+        leave_request_id=leave_request_id,
+        reason="leave cover" if leave_request_id is not None else None,
+    )
     return record
 
 
-def remove(entry_id: int, on_date: date) -> None:
+def remove(entry_id: int, on_date: date, actor=None, reason: str | None = None) -> None:
+    """Takes a cover off one period for one date, and records who did it."""
     key = cover_key(entry_id, on_date)
-    if not firestore_period_substitutions.get_document(key):
+    cover = firestore_period_substitutions.get_document(key)
+    if not cover:
         raise HTTPException(status_code=404, detail="No cover is set for this period on that date.")
     firestore_period_substitutions.delete_document(key)
+    logger.info("Cover for period %s on %s removed by %s.", entry_id, on_date, getattr(actor, "id", None))
+    _record_change(
+        "REMOVED", entry_id, on_date, cover.get("substitute_teacher_id"), actor,
+        leave_request_id=cover.get("leave_request_id"), reason=reason,
+    )
+
+
+def _record_change(action: str, entry_id, on_date: date, substitute_id, actor=None,
+                   previous_substitute_id=None, leave_request_id=None, reason: str | None = None) -> None:
+    """
+    One line in the cover history: a cover SET, REPLACED with another teacher, or REMOVED,
+    with who did it and when. A removed cover is gone from `period_substitutions`, so this
+    is the only place that still says it existed and who took it away.
+
+    Never raises: a history line must not fail the change it records.
+    """
+    role = getattr(actor, "role", None)
+    change = {
+        "timetable_entry_id": int(entry_id),
+        "on_date": on_date.isoformat(),
+        "action": action,
+        "substitute_teacher_id": int(substitute_id) if substitute_id is not None else None,
+        "previous_substitute_teacher_id": int(previous_substitute_id) if previous_substitute_id is not None else None,
+        "leave_request_id": int(leave_request_id) if leave_request_id is not None else None,
+        "reason": reason,
+        "by_user_id": int(actor.id) if actor is not None and getattr(actor, "id", None) is not None else None,
+        "by_name": getattr(actor, "full_name", None) if actor is not None else None,
+        "by_role": getattr(role, "value", role) if role is not None else None,
+        "at": datetime.utcnow().isoformat(),
+    }
+    try:
+        change_id = firestore_cover_changes.get_next_numeric_id()
+        firestore_cover_changes.add_document(str(change_id), change)
+    except Exception as exc:  # pragma: no cover - never fail the cover change for its record
+        logger.warning("Cover %s on %s for period %s not recorded: %s", action, on_date, entry_id, exc)
 
 
 def cover_from_plan(request: dict, actor) -> list[dict]:
@@ -145,12 +193,15 @@ def cover_from_plan(request: dict, actor) -> list[dict]:
     return gaps
 
 
-def drop_for_leave(leave_request_id: int) -> int:
+def drop_for_leave(leave_request_id: int, actor=None) -> int:
     """Removes the covers an approved leave created, when that leave is withdrawn or cancelled."""
     dropped = 0
     for cover in firestore_period_substitutions.query_documents("leave_request_id", "==", int(leave_request_id)):
-        firestore_period_substitutions.delete_document(
-            cover_key(cover["timetable_entry_id"], date.fromisoformat(cover["on_date"]))
+        on_date = date.fromisoformat(cover["on_date"])
+        firestore_period_substitutions.delete_document(cover_key(cover["timetable_entry_id"], on_date))
+        _record_change(
+            "REMOVED", cover["timetable_entry_id"], on_date, cover.get("substitute_teacher_id"), actor,
+            leave_request_id=leave_request_id, reason="leave withdrawn",
         )
         dropped += 1
     return dropped
