@@ -32,9 +32,11 @@ EVENT_ENDED = "callEnded"
 # so the table holds only what the office's view knows how to read.
 # audioReceiveQuality is the page's own measure, not an ACS warning: the sound arriving had
 # packets lost or patched over ("Poor" or "Bad"), which is what a class hears as choppy voices.
+# screenShareNotLoading is the page's too: somebody's shared screen stayed on "Loading" on this
+# device, with whether anything arrived and whether it could be decoded (screen-share-watch.ts).
 NETWORK_ISSUES = frozenset({
     "networkReconnect", "networkReceiveQuality", "networkSendQuality", "noNetwork", "networkRelaysNotReachable",
-    "audioReceiveQuality",
+    "audioReceiveQuality", "screenShareNotLoading",
 })
 DEVICE_ISSUES = frozenset({
     "noSpeakerDevicesEnumerated", "noMicrophoneDevicesEnumerated", "microphoneNotFunctioning",
