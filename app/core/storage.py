@@ -1,6 +1,7 @@
 import io
 import logging
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -69,7 +70,11 @@ class StorageService:
         Prefixes a short random token so two teachers uploading 'notes.pdf' to the same
         class do not overwrite each other.
         """
-        safe_name = Path(filename or "unnamed_file").name
+        # A name saved from a web link often keeps its %-escapes ("Song%201.mp3"), and every
+        # address for a file is decoded on the way in, so such a name was hard to find again:
+        # store the plain name. "#" and "?" end an address early, so they go too.
+        safe_name = Path(unquote(filename or "")).name
+        safe_name = re.sub(r"[%#?]", "_", safe_name).strip() or "unnamed_file"
         return f"{uuid.uuid4().hex[:8]}_{safe_name}"
 
     async def save_file(self, file: UploadFile, folder: str = "notes") -> str:
@@ -211,7 +216,9 @@ class StorageService:
 
         if resolved == PROVIDER_BLOB:
             blob_name = azure_blob.blob_name_from(file_url)
-            return azure_blob.delete(blob_name) if blob_name else False
+            if not blob_name:
+                return False
+            return azure_blob.delete(azure_blob.find_blob(blob_name) or blob_name)
 
         return self._delete_local_file(file_url)
 
@@ -233,6 +240,7 @@ class StorageService:
 
         if provider == PROVIDER_BLOB:
             blob_name = azure_blob.blob_name_from(file_url)
+            blob_name = azure_blob.find_blob(blob_name) or blob_name
             try:
                 data, content_type = azure_blob.download(blob_name)
             except azure_blob.BlobStorageError as exc:

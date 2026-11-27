@@ -154,6 +154,26 @@ def exists(blob_name: str) -> bool | None:
         return None
 
 
+def find_blob(blob_name: str) -> str | None:
+    """
+    The name a blob is stored under, for a name read back from an address.
+
+    Usually the same. But a file whose own name carried %-escapes - "Song%201.mp3", as files
+    saved from a web link often are - is stored with them, while every address for it is
+    decoded on the way in (the live server decodes a path twice), so "Song 1.mp3" arrives.
+    Putting the escapes back finds it. None when there is no such blob; the name as given
+    when storage could not be asked, which `exists` callers treat as "assume it is there".
+    """
+    found = exists(blob_name)
+    if found is not False:
+        return blob_name
+    for safe in ("/", "/()!*'~,;:@&=+$"):
+        candidate = quote(blob_name, safe=safe)
+        if candidate != blob_name and exists(candidate):
+            return candidate
+    return None
+
+
 def size_of(blob_name: str) -> int | None:
     try:
         return int(_container().get_blob_client(blob_name).get_blob_properties().size)

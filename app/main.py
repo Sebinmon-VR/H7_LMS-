@@ -328,11 +328,13 @@ def open_stored_file(blob_path: str, download: bool = False):
         return JSONResponse(status_code=403, content={"detail": "Open this file from the LMS."})
     # A record whose file is gone would otherwise be signed and handed to Azure, which answers
     # with a bare XML "BlobNotFound" page. Say it plainly instead; the LMS preview also reads
-    # this 404 to show the file as missing.
-    if azure_blob.exists(blob_path) is False:
+    # this 404 to show the file as missing. find_blob also finds a file whose own name has
+    # %-escapes in it ("Song%201.mp3"), which arrives here decoded.
+    stored_name = azure_blob.find_blob(blob_path)
+    if stored_name is None:
         return HTMLResponse(status_code=404, content=_MISSING_FILE_PAGE)
     try:
-        return RedirectResponse(azure_blob.read_url(blob_path, download=download), status_code=307)
+        return RedirectResponse(azure_blob.read_url(stored_name, download=download), status_code=307)
     except azure_blob.BlobStorageError as exc:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 
