@@ -171,17 +171,59 @@ def presence_from(events: list[dict]) -> dict[int, dict]:
     Who is in the room as the LMS knows it: each person's LATEST join-or-leave event today.
 
     `events` newest first. Somebody whose last word was a join is counted as in; a leave
-    counts them out. For an LMS room the joins and leaves come from the call itself, so this
-    is exact; for a pasted external link it is only what people told the LMS.
+    counts them out, unless it was only an old page closing after a reload (see
+    `_skip_reload_leaves`). For an LMS room the joins and leaves come from the call itself, so
+    this is exact; for a pasted external link it is only what people told the LMS.
     """
-    latest: dict[int, dict] = {}
-    for event in events:
+    by_user: dict[int, list[dict]] = {}
+    for event in reversed(events):
         user_id = event.get("user_id")
         if user_id is None or event.get("action") not in PRESENCE_EVENTS:
             continue
-        if user_id not in latest:
-            latest[user_id] = event
+        by_user.setdefault(user_id, []).append(event)
+
+    latest: dict[int, dict] = {}
+    for user_id, mine in by_user.items():
+        kept = _skip_reload_leaves(
+            mine,
+            when=lambda e: _parse_stored(e.get("at")),
+            is_join=lambda e: e["action"] in JOIN_EVENTS,
+        )
+        if kept:
+            latest[user_id] = kept[-1]
     return latest
+
+
+# Reloading the page, or opening the class in a second tab, joins afresh before the old page
+# has said goodbye: join, join, then the old page's leave a few seconds later. That leave is
+# the old page closing, not the person going - read as leaving, it showed a teacher who was
+# teaching as gone, and their period as not taken.
+RELOAD_LEAVE_SECONDS = 90
+
+
+def _skip_reload_leaves(items: list, when, is_join) -> list:
+    """
+    `items` (one person's joins and leaves, oldest first) without the leaves that only close
+    an old page: a leave within RELOAD_LEAVE_SECONDS of a join made while already in.
+    """
+    kept = []
+    inside = False
+    rejoined_at = None
+    for item in items:
+        at = when(item)
+        if is_join(item):
+            rejoined_at = at if inside else None
+            inside = True
+            kept.append(item)
+            continue
+        if (rejoined_at is not None and at is not None
+                and timedelta(0) <= at - rejoined_at <= timedelta(seconds=RELOAD_LEAVE_SECONDS)):
+            rejoined_at = None
+            continue
+        inside = False
+        rejoined_at = None
+        kept.append(item)
+    return kept
 
 
 def _movements(events: list[dict], user_id: int, tz) -> list[tuple[datetime, bool]]:
@@ -195,7 +237,7 @@ def _movements(events: list[dict], user_id: int, tz) -> list[tuple[datetime, boo
             continue
         moves.append((at.replace(tzinfo=ZoneInfo("UTC")).astimezone(tz), event["action"] in JOIN_EVENTS))
     moves.sort(key=lambda m: m[0])
-    return moves
+    return _skip_reload_leaves(moves, when=lambda m: m[0], is_join=lambda m: m[1])
 
 
 def annotate_periods(periods: list[dict], events: list[dict], now: datetime,
@@ -743,13 +785,20 @@ def split_period_for(periods: list[dict], meetings: list[dict], user_id: int, no
                 "link": session.get("meeting_link") if session else None,
                 "mine": entry.get("teacher_id") is not None and int(entry["teacher_id"]) == user_id,
             })
+        # On from the usual few minutes before to the grace after - but never past the start
+        # of the class's next period. Grade 7's English starts in the class room the moment
+        # the shared Arabic/Malayalam period ends; with the full grace the students' join
+        # buttons kept sending them to the subject rooms for its first fifteen minutes.
+        until = first["ends_at"] + grace
+        following = [p["starts_at"] for p in periods if p not in group and p["starts_at"] >= first["ends_at"]]
+        if following:
+            until = min(until, min(following))
         return {
             "starts_at": first["starts_at"],
             "ends_at": first["ends_at"],
             "period_label": (first.get("entry") or {}).get("period_label"),
-            # On now, from the usual few minutes before to the grace after: the join buttons
-            # switch to the subjects' rooms for this stretch.
-            "is_current": first["starts_at"] - open_before <= now <= first["ends_at"] + grace,
+            # On now: the join buttons switch to the subjects' rooms for this stretch.
+            "is_current": first["starts_at"] - open_before <= now <= until,
             "rooms": rooms,
         }
     return None
