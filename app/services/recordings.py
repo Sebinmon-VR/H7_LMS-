@@ -4,7 +4,9 @@ Class recordings: started with the teacher's call, filed into Blob storage when 
 The lifecycle of one recording, as a `recording_log` document keyed by ACS's recording id:
 
     RECORDING    started when the session's teacher connected (app/services/calls.py)
-    STOPPED      the teacher hung up, or RECORDING_MAX_MINUTES passed; ACS is writing the file
+    STOPPED      the teacher hung up, their period ended (the next period's teacher joined, or
+                 the room's join grace passed), or RECORDING_MAX_MINUTES passed; ACS is
+                 writing the file
     FILE_READY   ACS announced the file through Event Grid; it is being copied into Blob
     STORED       the video is in Blob storage and on the session as `recording_url`
     FAILED       it could not be copied, or ACS never announced it; `error` says why
@@ -131,16 +133,36 @@ def active_for(entity_key: str) -> list[dict]:
 
 
 def start(*, kind: str, entity_id, room_id: str, server_call_id: str | None, user,
-          title: str, class_id=None, meeting_id=None, subject_id=None) -> dict | None:
+          title: str, class_id=None, meeting_id=None, subject_id=None,
+          period_ends_at: datetime | None = None) -> dict | None:
     """
     Starts recording a live call, unless this entity's call is already being recorded.
+
+    `period_ends_at` is when the teacher's period (or run of their own periods) ends. A class
+    room's call lasts the whole day, so a recording still running from an EARLIER period is
+    stopped and this one started in its place: the next teacher's lesson is filed as theirs,
+    not lost inside the last teacher's file. On 30 Nov a recording left running from 13:32
+    meant the 14:30 period in the same room was never recorded.
 
     Returns the log document, or None when nothing was started. Never raises: a class that
     cannot be recorded must still be taught.
     """
     entity_key = f"{kind}:{entity_id}"
-    if active_for(entity_key):
-        return None
+    ends = _parse_time(period_ends_at)
+    running = active_for(entity_key)
+    if running:
+        earlier = [
+            r for r in running
+            if ends is not None and (_parse_time(r.get("period_ends_at")) or ends) < ends
+        ]
+        # One is recording this same period (or has no period to compare): it carries on.
+        if len(earlier) < len(running):
+            return None
+        for record in earlier:
+            stop(record, reason="The next period began.")
+        # A stop ACS refused leaves that recording running: never start a second beside it.
+        if active_for(entity_key):
+            return None
 
     try:
         recording_id = acs.start_recording(server_call_id=server_call_id, room_id=room_id)
@@ -167,6 +189,8 @@ def start(*, kind: str, entity_id, room_id: str, server_call_id: str | None, use
         "started_by": int(user.id),
         "started_by_name": getattr(user, "full_name", None),
         "started_at": now,
+        # The sweep stops it once this has passed by the room's join grace.
+        "period_ends_at": ends.isoformat() if ends else None,
         "status": LOG_RECORDING,
         "files": [],
         # The teacher reviews a finished recording before students see it; publishing files
@@ -629,13 +653,31 @@ def _retry_copies(summary: dict, dry_run: bool) -> None:
             summary["waiting"] += 1
 
 
+def _period_grace() -> timedelta:
+    """How long after a period a recording may run on: the room's join grace for teachers."""
+    from app.services.tuition.settings_store import lms_settings
+
+    try:
+        return timedelta(minutes=max(int(lms_settings()["join_grace_minutes"]), 0))
+    except Exception:
+        return timedelta(minutes=15)
+
+
 def _close_stale_recordings(summary: dict, dry_run: bool) -> None:
     now = _now()
     cap = timedelta(minutes=max(int(settings.RECORDING_MAX_MINUTES), 10))
     give_up = timedelta(hours=max(int(settings.RECORDING_MAX_AGE_HOURS), 1))
+    grace = _period_grace()
     for record in firestore_recording_log.query_documents("status", "==", LOG_RECORDING):
+        if dry_run:
+            continue
         started = _parse_time(record.get("started_at"))
-        if started and now - started > cap and not dry_run:
+        period_ends = _parse_time(record.get("period_ends_at"))
+        # A teacher whose page closed without saying so never sends the hang-up, and the
+        # room's call goes on all day: without this the recording ran until everyone left.
+        if period_ends and now > period_ends + grace:
+            stop(record, reason="The period ended.")
+        elif started and now - started > cap:
             stop(record, reason=f"Stopped after {settings.RECORDING_MAX_MINUTES} minutes.")
     for record in firestore_recording_log.query_documents("status", "==", LOG_STOPPED):
         stopped = _parse_time(record.get("stopped_at") or record.get("started_at"))

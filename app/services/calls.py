@@ -54,6 +54,8 @@ class CallTarget:
     meeting_id: int | None = None
     # What a recording of this call is filed under in the class library.
     subject_id: int | None = None
+    # When a recording this person starts belongs to a period that is over (class rooms only).
+    records_until: datetime | None = None
     ends_at: datetime | None = None
     extra: dict = field(default_factory=dict)
 
@@ -116,6 +118,39 @@ def _room_for(collection, document: dict, valid_until: datetime | None) -> str:
 # Resolving and clearing each kind
 # ---------------------------------------------------------------------------------------
 
+# A teacher who stays in the room through a break into their own next period keeps one
+# recording; the timetable's breaks are 15 and 45 minutes.
+RECORDING_BRIDGE_MINUTES = 60
+
+
+def recording_period_end(periods: list[dict], current: dict | None, user_id: int) -> datetime | None:
+    """
+    When a recording a teacher starts in their current period should end: that period's end,
+    carried on through their own periods that follow it in this class (a break of up to
+    RECORDING_BRIDGE_MINUTES between them included), and stopped by the first period that
+    is someone else's. None without a current period of theirs.
+    """
+    if current is None:
+        return None
+    bridge = timedelta(minutes=RECORDING_BRIDGE_MINUTES)
+    until = current["ends_at"]
+    while True:
+        following = [p for p in periods if p["starts_at"] >= until]
+        if not following:
+            return until
+        starts = min(p["starts_at"] for p in following)
+        if starts - until > bridge:
+            return until
+        # Two subjects can share a slot (a split period): theirs among them counts.
+        mine = [
+            p for p in following
+            if p["starts_at"] == starts and (p.get("entry") or {}).get("teacher_id") == user_id
+        ]
+        if not mine:
+            return until
+        until = max(p["ends_at"] for p in mine)
+
+
 def _class_target(class_id, user) -> CallTarget:
     class_room = class_rooms.require_class(class_id)
     class_rooms.assert_may_see(class_room, user)
@@ -172,6 +207,9 @@ def _class_target(class_id, user) -> CallTarget:
         class_id=int(class_room["id"]),
         meeting_id=meeting_id,
         subject_id=((current or {}).get("entry") or {}).get("subject_id"),
+        records_until=recording_period_end(
+            access.get("periods_today") or [], access.get("my_current_period"), int(user.id),
+        ),
         ends_at=access.get("window_closes_at"),
         extra={"class_room": class_room, "access": access},
     )
@@ -448,6 +486,7 @@ def connected(kind: str, entity_id: str, user, server_call_id: str | None) -> di
             kind=target.kind, entity_id=target.entity_id, room_id=target.room_id,
             server_call_id=server_call_id, user=user, title=target.title,
             class_id=target.class_id, meeting_id=target.meeting_id, subject_id=target.subject_id,
+            period_ends_at=target.records_until,
         )
     entity_key = f"{target.kind}:{target.entity_id}"
     return {
@@ -505,6 +544,7 @@ def set_recording(kind: str, entity_id: str, user, action: str, server_call_id: 
         kind=target.kind, entity_id=target.entity_id, room_id=target.room_id,
         server_call_id=server_call_id, user=user, title=target.title,
         class_id=target.class_id, meeting_id=target.meeting_id, subject_id=target.subject_id,
+        period_ends_at=target.records_until,
     )
     if started is None and not recordings.active_for(entity_key):
         raise HTTPException(status_code=502, detail="The recording could not be started. See the server log.")
