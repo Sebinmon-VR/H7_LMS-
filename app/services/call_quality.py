@@ -34,6 +34,9 @@ EVENT_ENDED = "callEnded"
 # packets lost or patched over ("Poor" or "Bad"), which is what a class hears as choppy voices.
 # screenShareNotLoading is the page's too: somebody's shared screen stayed on "Loading" on this
 # device, with whether anything arrived and whether it could be decoded (screen-share-watch.ts).
+# playbackPaused is the page's too: the device itself paused the class's sound or videos (an iPad
+# or iPhone after the screen locked or the page was in the background) and would not play them
+# again without a tap; the value says which ("sound", "video", "sound and video") (playback-watch.ts).
 NETWORK_ISSUES = frozenset({
     "networkReconnect", "networkReceiveQuality", "networkSendQuality", "noNetwork", "networkRelaysNotReachable",
     "audioReceiveQuality", "screenShareNotLoading",
@@ -42,7 +45,7 @@ DEVICE_ISSUES = frozenset({
     "noSpeakerDevicesEnumerated", "noMicrophoneDevicesEnumerated", "microphoneNotFunctioning",
     "microphoneMuteUnexpectedly", "microphonePermissionDenied", "cameraFreeze", "cameraStartFailed",
     "cameraStartTimedOut", "cameraStoppedUnexpectedly", "cameraPermissionDenied",
-    "capturerStartFailed", "capturerStoppedUnexpectedly",
+    "capturerStartFailed", "capturerStoppedUnexpectedly", "playbackPaused",
 })
 ISSUES = NETWORK_ISSUES | DEVICE_ISSUES
 
